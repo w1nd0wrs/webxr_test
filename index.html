@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101626">
+  <title>Gem Grove — WebXR</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #101626; color: #f5f7ff; }
+    #game { display: block; width: 100%; height: 100%; }
+    .hud { position: fixed; top: 20px; left: 20px; z-index: 2; max-width: min(390px, calc(100vw - 40px)); padding: 16px 18px; border: 1px solid #ffffff24; border-radius: 16px; background: #101626c9; box-shadow: 0 12px 40px #0005; backdrop-filter: blur(12px); }
+    h1 { margin: 0 0 5px; font-size: 1.25rem; letter-spacing: .02em; }
+    #score { margin: 0 0 8px; color: #ffd76b; font-weight: 700; }
+    #status { margin: 0; color: #c9d2e7; font-size: .9rem; line-height: 1.45; }
+    #play-vr { position: fixed; z-index: 3; top: 20px; right: 20px; min-height: 48px; padding: 0 20px; border: 0; border-radius: 999px; background: #8b5cf6; color: white; font: inherit; font-weight: 750; cursor: pointer; box-shadow: 0 8px 26px #6d40d966; }
+    #play-vr:hover { background: #a078ff; transform: translateY(-1px); }
+    #play-vr:focus-visible { outline: 3px solid white; outline-offset: 3px; }
+    .help { position: fixed; right: 20px; bottom: 18px; z-index: 2; padding: 9px 13px; border: 1px solid #ffffff20; border-radius: 12px; background: #101626b8; color: #c9d2e7; font-size: .82rem; }
+    @media (max-width: 600px) { .hud { top: 12px; left: 12px; padding: 12px 14px; } #play-vr { top: 12px; right: 12px; min-height: 44px; padding: 0 15px; } .help { right: 12px; bottom: 12px; } }
+  </style>
+</head>
+<body>
+  <canvas id="game" aria-label="A small 3D gem collection game"></canvas>
+  <section class="hud" aria-live="polite">
+    <h1>Gem Grove</h1>
+    <p id="score">Gems: 0 / 5</p>
+    <p id="status">Find and collect all five glowing gems.</p>
+  </section>
+  <button id="play-vr" type="button">Play VR</button>
+  <div class="help">Move: WASD or arrow keys · Turn: ← → · Restart: R</div>
+  <script>
+    (() => {
+      const canvas = document.getElementById("game");
+      const scoreText = document.getElementById("score");
+      const statusText = document.getElementById("status");
+      const vrButton = document.getElementById("play-vr");
+      const gl = canvas.getContext("webgl", { alpha: false, antialias: true });
+      if (!gl) {
+        statusText.textContent = "This browser could not start WebGL.";
+        vrButton.disabled = true;
+        return;
+      }
+
+      const vertexSource = "attribute vec3 aPosition;\nuniform mat4 uMatrix;\nvoid main() { gl_Position = uMatrix * vec4(aPosition, 1.0); }";
+      const fragmentSource = "precision mediump float;\nuniform vec4 uColor;\nvoid main() { gl_FragColor = uColor; }";
+      function makeShader(type, source) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+        return shader;
+      }
+      function makeProgram() {
+        const program = gl.createProgram();
+        gl.attachShader(program, makeShader(gl.VERTEX_SHADER, vertexSource));
+        gl.attachShader(program, makeShader(gl.FRAGMENT_SHADER, fragmentSource));
+        gl.linkProgram(program);
+        if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+        return program;
+      }
+
+      let program;
+      try { program = makeProgram(); }
+      catch (error) {
+        statusText.textContent = "Could not compile the game renderer: " + error.message;
+        vrButton.disabled = true;
+        return;
+      }
+      const faces = [
+        [[-.5,-.5,.5],[.5,-.5,.5],[.5,.5,.5],[-.5,.5,.5]],
+        [[.5,-.5,-.5],[-.5,-.5,-.5],[-.5,.5,-.5],[.5,.5,-.5]],
+        [[-.5,-.5,-.5],[-.5,-.5,.5],[-.5,.5,.5],[-.5,.5,-.5]],
+        [[.5,-.5,.5],[.5,-.5,-.5],[.5,.5,-.5],[.5,.5,.5]],
+        [[-.5,.5,.5],[.5,.5,.5],[.5,.5,-.5],[-.5,.5,-.5]],
+        [[-.5,-.5,-.5],[.5,-.5,-.5],[.5,-.5,.5],[-.5,-.5,.5]]
+      ];
+      const vertices = [];
+      for (const face of faces) for (const point of [face[0], face[1], face[2], face[0], face[2], face[3]]) vertices.push(...point);
+      const buffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.STATIC_DRAW);
+      gl.useProgram(program);
+      const positionLocation = gl.getAttribLocation(program, "aPosition");
+      const matrixLocation = gl.getUniformLocation(program, "uMatrix");
+      const colorLocation = gl.getUniformLocation(program, "uColor");
+      gl.enableVertexAttribArray(positionLocation);
+      gl.vertexAttribPointer(positionLocation, 3, gl.FLOAT, false, 0, 0);
+      gl.enable(gl.DEPTH_TEST);
+      gl.enable(gl.CULL_FACE);
+      gl.cullFace(gl.BACK);
+
+      function identity() {
+        return new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+      }
+      function multiply(a, b) {
+        const out = new Float32Array(16);
+        for (let column = 0; column < 4; column++) {
+          for (let row = 0; row < 4; row++) {
+            out[column * 4 + row] = a[row] * b[column * 4] + a[4 + row] * b[column * 4 + 1] + a[8 + row] * b[column * 4 + 2] + a[12 + row] * b[column * 4 + 3];
+          }
+        }
+        return out;
+      }
+      function perspective(fov, aspect, near, far) {
+        const f = 1 / Math.tan(fov / 2);
+        const out = new Float32Array(16);
+        out[0] = f / aspect; out[5] = f;
+        out[10] = (far + near) / (near - far); out[11] = -1;
+        out[14] = (2 * far * near) / (near - far);
+        return out;
+      }
+      function lookAt(eye, center, up) {
+        let zx = eye[0] - center[0], zy = eye[1] - center[1], zz = eye[2] - center[2];
+        let length = Math.hypot(zx, zy, zz) || 1; zx /= length; zy /= length; zz /= length;
+        let xx = up[1] * zz - up[2] * zy, xy = up[2] * zx - up[0] * zz, xz = up[0] * zy - up[1] * zx;
+        length = Math.hypot(xx, xy, xz) || 1; xx /= length; xy /= length; xz /= length;
+        const yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
+        const out = identity();
+        out[0] = xx; out[1] = yx; out[2] = zx;
+        out[4] = xy; out[5] = yy; out[6] = zy;
+        out[8] = xz; out[9] = yz; out[10] = zz;
+        out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+        out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+        out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+        return out;
+      }
+      function modelMatrix(x, y, z, sx, sy, sz, angle) {
+        const c = Math.cos(angle), s = Math.sin(angle);
+        const translate = identity(); translate[12] = x; translate[13] = y; translate[14] = z;
+        const rotate = identity(); rotate[0] = c; rotate[2] = -s; rotate[8] = s; rotate[10] = c;
+        const scale = identity(); scale[0] = sx; scale[5] = sy; scale[10] = sz;
+        return multiply(translate, multiply(rotate, scale));
+      }
+      function drawCube(projection, view, x, y, z, sx, sy, sz, color, angle) {
+        const model = modelMatrix(x, y, z, sx, sy, sz, angle || 0);
+        gl.uniformMatrix4fv(matrixLocation, false, multiply(projection, multiply(view, model)));
+        gl.uniform4fv(colorLocation, color);
+        gl.drawArrays(gl.TRIANGLES, 0, vertices.length / 3);
+      }
+
+      const spawnPoints = [[-3,-4],[3,-5],[-5,1],[4,2],[0,6]];
+      const colors = [[1,.77,.24,1],[.32,.86,1,1],[.79,.48,1,1],[.47,1,.65,1],[1,.48,.61,1]];
+      let gems = [];
+      let collected = 0;
+      let playerX = 0, playerZ = 0, yaw = 0;
+      let xrSession = null, referenceSpace = null, previousTime = 0;
+      const keys = new Set();
+      function resetGame() {
+        playerX = 0; playerZ = 0; yaw = 0; collected = 0;
+        gems = spawnPoints.map((point, index) => ({ x: point[0], z: point[1], color: colors[index], active: true, phase: index * 1.4 }));
+        scoreText.textContent = "Gems: 0 / " + gems.length;
+        statusText.textContent = "Find and collect all five glowing gems.";
+      }
+      function checkCollection() {
+        for (const gem of gems) {
+          if (gem.active && Math.hypot(gem.x - playerX, gem.z - playerZ) < 1.15) {
+            gem.active = false; collected++;
+            scoreText.textContent = "Gems: " + collected + " / " + gems.length;
+            statusText.textContent = collected === gems.length ? "You found them all! Press R to play again." : "Gem found! Keep exploring.";
+          }
+        }
+      }
+      function move(dt, heading, sources) {
+        let forward = 0, sideways = 0;
+        if (sources) {
+          for (const source of sources) {
+            const axes = source.gamepad && source.gamepad.axes;
+            if (axes && axes.length >= 2) {
+              const x = axes[0];
+              const y = axes[1];
+              if (Math.abs(x) > .16) sideways = x;
+              if (Math.abs(y) > .16) forward = -y;
+            }
+          }
+        } else {
+          forward = (keys.has("w") || keys.has("arrowup") ? 1 : 0) - (keys.has("s") || keys.has("arrowdown") ? 1 : 0);
+          sideways = (keys.has("d") ? 1 : 0) - (keys.has("a") ? 1 : 0);
+          if (keys.has("arrowleft")) yaw += dt * 1.7;
+          if (keys.has("arrowright")) yaw -= dt * 1.7;
+          heading = yaw;
+        }
+        const magnitude = Math.hypot(forward, sideways);
+        if (magnitude > 1) { forward /= magnitude; sideways /= magnitude; }
+        const speed = 3.2 * dt;
+        playerX += (Math.sin(heading) * forward + Math.cos(heading) * sideways) * speed;
+        playerZ += (-Math.cos(heading) * forward + Math.sin(heading) * sideways) * speed;
+        playerX = Math.max(-12, Math.min(12, playerX));
+        playerZ = Math.max(-12, Math.min(12, playerZ));
+        checkCollection();
+      }
+      function resizeCanvas() {
+        const scale = Math.min(window.devicePixelRatio || 1, 2);
+        const width = Math.floor(window.innerWidth * scale), height = Math.floor(window.innerHeight * scale);
+        if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+      }
+      function renderScene(projection, view, xrOffset) {
+        const offsetX = xrOffset ? playerX : 0, offsetZ = xrOffset ? playerZ : 0;
+        drawCube(projection, view, -offsetX, -.12, -offsetZ, 30, .2, 30, [.12,.2,.24,1], 0);
+        for (const gem of gems) if (gem.active) {
+          const bob = Math.sin(performance.now() * .002 + gem.phase) * .12;
+          drawCube(projection, view, gem.x - offsetX, .85 + bob, gem.z - offsetZ, .38, .5, .38, gem.color, performance.now() * .001 + gem.phase);
+        }
+        drawCube(projection, view, -offsetX, .25, -offsetZ, .35, .5, .35, [.72,.83,1,1], 0);
+      }
+      function desktopFrame(time) {
+        if (xrSession) return;
+        const dt = previousTime ? Math.min((time - previousTime) / 1000, .05) : 0;
+        previousTime = time;
+        resizeCanvas();
+        move(dt, yaw, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, canvas.width, canvas.height);
+        gl.clearColor(.055, .075, .13, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+        const projection = perspective(Math.PI / 3, canvas.width / canvas.height, .1, 100);
+        const eye = [playerX, 1.65, playerZ];
+        const view = lookAt(eye, [playerX + Math.sin(yaw), 1.65, playerZ - Math.cos(yaw)], [0,1,0]);
+        renderScene(projection, view, false);
+        requestAnimationFrame(desktopFrame);
+      }
+      function yawFromOrientation(q) {
+        return Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.z * q.z));
+      }
+      function xrFrame(time, frame) {
+        const session = frame.session;
+        if (session !== xrSession) return;
+        const pose = frame.getViewerPose(referenceSpace);
+        if (pose) {
+          const dt = previousTime ? Math.min((time - previousTime) / 1000, .05) : 0;
+          previousTime = time;
+          const heading = yawFromOrientation(pose.views[0].transform.orientation);
+          move(dt, heading, session.inputSources);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer.framebuffer);
+          gl.clearColor(.055, .075, .13, 1);
+          gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          for (const view of pose.views) {
+            const viewport = session.renderState.baseLayer.getViewport(view);
+            gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
+            renderScene(view.projectionMatrix, view.transform.inverse.matrix, true);
+          }
+        }
+        session.requestAnimationFrame(xrFrame);
+      }
+      async function startVR() {
+        if (xrSession) { await xrSession.end(); return; }
+        if (!navigator.xr) {
+          statusText.textContent = "VR needs a WebXR-capable browser on HTTPS or localhost. You can play here with WASD.";
+          return;
+        }
+        try {
+          const session = await navigator.xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor", "bounded-floor"] });
+          await gl.makeXRCompatible();
+          xrSession = session;
+          session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+          try { referenceSpace = await session.requestReferenceSpace("local-floor"); }
+          catch (_) { referenceSpace = await session.requestReferenceSpace("local"); }
+          vrButton.textContent = "Exit VR";
+          statusText.textContent = "Use either controller's thumbstick to move and collect the gems.";
+          previousTime = 0;
+          session.addEventListener("end", () => {
+            xrSession = null; referenceSpace = null; vrButton.textContent = "Play VR";
+            statusText.textContent = collected === gems.length ? "You found them all! Press R to play again." : "Find and collect all five glowing gems.";
+            previousTime = 0; requestAnimationFrame(desktopFrame);
+          }, { once: true });
+          session.requestAnimationFrame(xrFrame);
+        } catch (error) {
+          xrSession = null;
+          statusText.textContent = error.name === "NotAllowedError" ? "VR start was cancelled or not allowed." : "Could not start VR: " + error.message;
+        }
+      }
+      window.addEventListener("keydown", event => {
+        const key = event.key.toLowerCase();
+        if (["w","a","s","d","arrowup","arrowdown","arrowleft","arrowright","r"].includes(key)) event.preventDefault();
+        keys.add(key);
+        if (key === "r") resetGame();
+      });
+      window.addEventListener("keyup", event => keys.delete(event.key.toLowerCase()));
+      window.addEventListener("blur", () => keys.clear());
+      window.addEventListener("resize", resizeCanvas);
+      vrButton.addEventListener("click", startVR);
+      resetGame();
+      requestAnimationFrame(desktopFrame);
+    })();
+  </script>
+</body>
+</html>
